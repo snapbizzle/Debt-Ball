@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0f766e">
   <meta name="color-scheme" content="light dark">
-  <title>Debt Snowball</title>
+  <title>Debt-Ball</title>
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="stylesheet" href="styles.css">
@@ -15,7 +15,7 @@
   <!-- Sign in / first-run setup -->
   <section id="auth" class="auth" hidden>
     <div class="auth-card">
-      <h1><img src="icon.svg" alt="" class="logo"> Debt Snowball</h1>
+      <h1><img src="icon.svg" alt="" class="logo"> Debt-Ball</h1>
       <form id="loginForm" hidden>
         <p class="muted">Sign in to your planner.</p>
         <label>Username <input name="username" autocomplete="username" required></label>
@@ -39,7 +39,7 @@
   <!-- App -->
   <div id="app" hidden>
     <header class="topbar">
-      <div class="brand"><img src="icon.svg" alt="" class="logo"> Debt Snowball</div>
+      <div class="brand"><img src="icon.svg" alt="" class="logo"> Debt-Ball</div>
       <span id="saveStatus" class="save-status" aria-live="polite"></span>
     </header>
     <nav class="tabs" id="tabs" aria-label="Sections">
@@ -65,7 +65,7 @@
         <label>Due day of month <input name="dueDay" inputmode="numeric" placeholder="1-31"></label>
       </div>
       <label class="check"><input type="checkbox" name="autopay"> Autopay pays the minimum</label>
-      <label class="check"><input type="checkbox" name="inSnowball" checked> Include in snowball
+      <label class="check"><input type="checkbox" name="inSnowball" checked> Include in payoff plan
         <small class="muted">Turn off for low-rate loans you just pay on schedule (car, mortgage). They count as a fixed cost in the Budget.</small></label>
       <div class="fixed-only grid2">
         <label>Payment frequency

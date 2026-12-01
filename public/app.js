@@ -1,6 +1,6 @@
 import {
   PERIODS, STRATEGIES, num, round2, isoDate, parseISO, toMonthly, convertPeriod,
-  simulate, periodPlan, budgetSummary, alerts, snowballDebts, fixedLoans, activeDebts,
+  simulate, periodPlan, budgetSummary, alerts, planDebts, fixedLoans, activeDebts,
   effectiveApr, nextDueDate, orderDebts,
 } from './engine.js';
 
@@ -13,8 +13,8 @@ const uid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Ma
 
 function defaultState() {
   return {
-    version: 1,
-    settings: { strategy: 'snowball', budgetAmount: 0, budgetPeriod: 'weekly', currency: 'USD', planStart: todayISO() },
+    version: 2,
+    settings: { strategy: 'avalanche', budgetAmount: 0, budgetPeriod: 'weekly', currency: 'USD', planStart: todayISO() },
     debts: [],
     income: { amount: 0, frequency: 'biweekly' },
     expenses: [],
@@ -32,6 +32,11 @@ function normalize(s) {
   out.oneTime = { ...d.oneTime, ...(s?.oneTime || {}) };
   for (const k of ['debts', 'expenses', 'payments', 'history']) if (!Array.isArray(out[k])) out[k] = [];
   out.debts = out.debts.map((x) => ({ inSnowball: true, autopay: false, ...x, id: x.id || uid() }));
+  // v1 -> v2: the app switched its default from snowball to avalanche.
+  if (!(num(s?.version) >= 2)) {
+    if (out.settings.strategy === 'snowball') out.settings.strategy = 'avalanche';
+    out.version = 2;
+  }
   out.expenses = out.expenses.map((x) => ({ frequency: 'monthly', ...x, id: x.id || uid() }));
   return out;
 }
@@ -68,6 +73,7 @@ function dateLabel(iso) {
   const d = parseISO(iso);
   return d ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : '—';
 }
+const STRATEGY_SHORT = { avalanche: 'Avalanche', snowball: 'Snowball', custom: 'Custom order' };
 const PERIOD_NAMES = { weekly: 'week', biweekly: '2 weeks', semimonthly: 'half-month', monthly: 'month' };
 const PERIOD_TITLES = { weekly: 'This Week', biweekly: 'This Paycheck', semimonthly: 'This Paycheck', monthly: 'This Month' };
 const FREQ_OPTIONS = [['weekly', 'Weekly'], ['biweekly', 'Every 2 weeks'], ['semimonthly', 'Twice a month'], ['monthly', 'Monthly'], ['quarterly', 'Quarterly'], ['annually', 'Yearly']];
@@ -123,9 +129,9 @@ function toast(msg) {
   toast.timer = setTimeout(() => { t.hidden = true; }, 2600);
 }
 
-// Record a snapshot of the snowball total once per day for the progress chart.
+// Record a snapshot of the payoff-plan total once per day for the progress chart.
 function snapshot() {
-  const total = round2(activeDebts(snowballDebts(state.debts)).reduce((s, d) => s + num(d.balance), 0));
+  const total = round2(activeDebts(planDebts(state.debts)).reduce((s, d) => s + num(d.balance), 0));
   const date = todayISO();
   const last = state.history[state.history.length - 1];
   if (last && last.date === date) last.total = total;
@@ -152,6 +158,7 @@ function showAuth(setupRequired) {
 async function startApp() {
   const { state: saved } = await api('/api/state');
   state = normalize(saved);
+  if (saved && saved.version !== state.version) save(); // persist a data migration right away
   document.getElementById('auth').hidden = true;
   document.getElementById('app').hidden = false;
   setStatus(saved?.savedAt ? 'Saved' : '', 'ok');
@@ -196,7 +203,7 @@ document.getElementById('setupForm').addEventListener('submit', async (e) => {
 // ---------------- derived data ----------------
 function derive() {
   const s = state.settings;
-  const snow = snowballDebts(state.debts);
+  const snow = planDebts(state.debts);
   const monthlyBudget = toMonthly(s.budgetAmount, s.budgetPeriod);
   const plan = periodPlan(snow, {
     strategy: s.strategy, budgetAmount: s.budgetAmount, budgetPeriod: s.budgetPeriod, today: today(),
@@ -251,6 +258,13 @@ function alertList() {
   return `<ul class="alerts">${list.map((a) => `<li class="alert ${a.level}">${esc(a.text)}</li>`).join('')}</ul>`;
 }
 
+// A deferred-interest promo is ranked at its regular APR, so explain why a 0% card is near the top.
+function deferredNote(id) {
+  const d = state.debts.find((x) => x.id === id);
+  if (!d || !d.deferredInterest || !d.promoEnd || todayISO() >= d.promoEnd) return '';
+  return ` (deferred interest: ranked at ${pct(d.apr)} until ${dateLabel(d.promoEnd)})`;
+}
+
 function renderWeek() {
   if (!state.debts.length) return emptyState();
   const { s, plan, sim, budget, startTotal, currentTotal } = derive();
@@ -260,7 +274,7 @@ function renderWeek() {
   const perPaycheck = num(state.income.amount) > 0 ? convertPeriod(s.budgetAmount, s.budgetPeriod, state.income.frequency) : null;
   const target = plan.target;
   const snowActive = plan.rows;
-  const paidOff = snowballDebts(state.debts).filter((d) => num(d.balance) <= 0.005);
+  const paidOff = planDebts(state.debts).filter((d) => num(d.balance) <= 0.005);
   const loans = activeDebts(fixedLoans(state.debts));
 
   const debtFree = !(num(s.budgetAmount) > 0)
@@ -278,7 +292,7 @@ function renderWeek() {
     <article class="debt-row ${r.payNow > 0 ? 'has-pay' : ''} ${target && target.id === r.id ? 'is-target' : ''}">
       <div class="debt-main">
         <div class="debt-name">${esc(r.name)} ${target && target.id === r.id ? '<span class="pill">Target</span>' : ''}</div>
-        <div class="debt-meta">${pct(r.apr)} APR · ${esc(due)} · ${esc(auto)}</div>
+        <div class="debt-meta">${pct(r.apr)} APR${deferredNote(r.id)} · ${esc(due)} · ${esc(auto)}</div>
       </div>
       <label class="bal-input">Balance
         <input id="bal-${esc(r.id)}" data-debt="${esc(r.id)}" data-field="balance" inputmode="decimal" value="${plain(r.balance)}">
@@ -334,15 +348,15 @@ function renderWeek() {
   </section>
 
   <section>
-    <div class="section-head"><h3>Snowball</h3><span class="muted small">Update balances from your apps, then pay the green amounts.</span></div>
-    <div class="debt-list">${rowsHtml || '<p class="muted">All snowball debts are paid off. 🎉</p>'}</div>
-    ${plan.unusedExtra > 0 ? `<p class="muted small">${money(plan.unusedExtra)} of extra isn't needed. Every snowball debt is covered.</p>` : ''}
+    <div class="section-head"><h3>Payoff plan · ${esc(STRATEGY_SHORT[s.strategy] || '')}</h3><span class="muted small">Update balances from your apps, then pay the green amounts.</span></div>
+    <div class="debt-list">${rowsHtml || '<p class="muted">All debts in the plan are paid off. 🎉</p>'}</div>
+    ${plan.unusedExtra > 0 ? `<p class="muted small">${money(plan.unusedExtra)} of extra isn't needed. Every debt in the plan is covered.</p>` : ''}
   </section>
 
   ${paidOff.length ? `<section class="card"><h3>Paid off</h3><p>${paidOff.map((d) => `<span class="pill good">${esc(d.name)}</span>`).join(' ')}</p>
     <p class="muted small">Check each card's app so no autopay is still scheduled.</p></section>` : ''}
 
-  ${loans.length ? `<section class="card"><h3>Paid on schedule (not in snowball)</h3>
+  ${loans.length ? `<section class="card"><h3>Paid on schedule (not in payoff plan)</h3>
     <div class="table-wrap"><table><thead><tr><th>Loan</th><th class="num">Balance</th><th class="num">Payment</th><th>Next due</th></tr></thead><tbody>
     ${loans.map((d) => {
       const nd = nextDueDate(d.dueDay, today());
@@ -357,7 +371,7 @@ function renderWeek() {
 function renderDebts() {
   const custom = state.settings.strategy === 'custom';
   const iso = todayISO();
-  const snow = orderDebts(snowballDebts(state.debts).filter((d) => num(d.balance) > 0.005), state.settings.strategy, iso);
+  const snow = orderDebts(planDebts(state.debts).filter((d) => num(d.balance) > 0.005), state.settings.strategy, iso);
   const rest = state.debts.filter((d) => !snow.includes(d));
   const row = (d, i) => {
     const nd = nextDueDate(d.dueDay, today());
@@ -366,7 +380,7 @@ function renderDebts() {
     return `<tr class="${num(d.balance) <= 0.005 ? 'paid' : ''}">
       <td>${custom && i != null ? `<span class="order-btns"><button class="icon-btn" data-action="move" data-id="${esc(d.id)}" data-dir="-1" aria-label="Move up">▲</button><button class="icon-btn" data-action="move" data-id="${esc(d.id)}" data-dir="1" aria-label="Move down">▼</button></span>` : ''}
         <button class="link" data-action="edit-debt" data-id="${esc(d.id)}">${esc(d.name)}</button>
-        ${d.inSnowball === false ? '<span class="pill">Not in snowball</span>' : ''}${num(d.balance) <= 0.005 ? '<span class="pill good">Paid off</span>' : ''}</td>
+        ${d.inSnowball === false ? '<span class="pill">Not in plan</span>' : ''}${num(d.balance) <= 0.005 ? '<span class="pill good">Paid off</span>' : ''}</td>
       <td class="num">${money(d.balance)}</td>
       <td class="num">${pct(effectiveApr(d, iso))}${promo}</td>
       <td class="num">${money(d.minPayment)}</td>
@@ -397,13 +411,13 @@ function renderDebts() {
 }
 
 function strategySummary(strategy, monthlyBudget) {
-  const r = simulate(snowballDebts(state.debts), { strategy, monthlyBudget, startDate: simStart() });
+  const r = simulate(planDebts(state.debts), { strategy, monthlyBudget, startDate: simStart() });
   return r;
 }
 
 function chartSvg(sim) {
   const pts = sim.months.map((m) => m.balance);
-  const start = activeDebts(snowballDebts(state.debts)).reduce((t, d) => t + num(d.balance), 0);
+  const start = activeDebts(planDebts(state.debts)).reduce((t, d) => t + num(d.balance), 0);
   const data = [start, ...pts];
   if (data.length < 2) return '';
   const W = 640;
@@ -423,7 +437,7 @@ function chartSvg(sim) {
 }
 
 function renderPlan() {
-  if (!snowballDebts(state.debts).length) return emptyState();
+  if (!planDebts(state.debts).length) return emptyState();
   const s = state.settings;
   const monthly = toMonthly(s.budgetAmount, s.budgetPeriod);
   const whatIfMonthly = whatIfBudget !== '' ? toMonthly(whatIfBudget, s.budgetPeriod) : null;
@@ -458,6 +472,7 @@ function renderPlan() {
       <div class="stat"><div class="stat-label">Total interest</div><div class="stat-value">${money(main.totalInterest)}</div>${main.totalFees ? `<div class="stat-sub">+ ${money(main.totalFees)} fees</div>` : ''}</div>
       <div class="stat"><div class="stat-label">Total paid</div><div class="stat-value">${money(main.totalPaid)}</div></div>
     </section>
+    ${Object.entries(main.deferredCharges || {}).map(([id, amt]) => `<p class="alert danger">${esc(names[id])} won't be paid off before its promo ends. About ${money(amt)} of deferred interest will be charged. Pay it off by ${esc(dateLabel(state.debts.find((d) => d.id === id)?.promoEnd))} to avoid it.</p>`).join('')}
     <section class="card">${chartSvg(main)}</section>
     <section class="card"><h3>Payoff order</h3>
       <div class="table-wrap"><table><thead><tr><th>#</th><th>Debt</th><th>Paid off</th><th class="num">Interest</th><th class="num">Total paid</th></tr></thead><tbody>
@@ -474,12 +489,12 @@ function renderPlan() {
 
   return `
   <h2>Payoff Plan</h2>
-  <p class="muted small">Monthly simulation starting next month from today's balances: interest is added, minimums are paid, and the rest of the budget (${money(monthly)}/month) goes to the target. Paid-off minimums roll into the next debt. Promo rates switch at their end date; annual fees post in their month.</p>
+  <p class="muted small">Monthly simulation starting next month from today's balances: interest is added, minimums are paid, and the rest of the budget (${money(monthly)}/month) goes to the target (${esc(STRATEGIES[s.strategy])}). The order is checked every month, so a debt moves up when its promo rate ends. Paid-off minimums roll into the next target. Annual fees post in their month; deferred interest is charged if a promo balance is left at the end date.</p>
   ${body}
   <section class="card"><h3>Compare strategies</h3>
     <label class="inline">What if I paid <input id="whatif" data-whatif inputmode="decimal" value="${esc(whatIfBudget)}" placeholder="${plain(s.budgetAmount) || '0.00'}"> per ${periodName}?</label>
     <div class="table-wrap"><table><thead><tr><th>Strategy</th><th>${money(s.budgetAmount)}/${periodName}</th>${whatIfMonthly != null ? `<th>${money(whatIfBudget)}/${periodName}</th>` : ''}</tr></thead><tbody>${cmp}</tbody></table></div>
-    <p class="muted small">Snowball wins quick payoffs and motivation. Avalanche saves the most interest.</p>
+    <p class="muted small">Avalanche pays the least interest. Snowball pays off small balances sooner, which some people find motivating, but usually costs more.</p>
   </section>`;
 }
 
@@ -507,20 +522,20 @@ function renderBudget() {
   </section>
   <section class="card">
     <div class="section-head"><h3>Monthly costs</h3><button class="btn small" data-action="add-exp">+ Add</button></div>
-    <p class="muted small">Rent, utilities, food, insurance, phone, gas, subscriptions… anything that isn't a snowball debt.</p>
+    <p class="muted small">Rent, utilities, food, insurance, phone, gas, subscriptions… anything that isn't a debt in your payoff plan.</p>
     <div class="table-wrap"><table class="exp-table"><thead><tr><th>Expense</th><th class="num">Amount</th><th>How often</th><th class="num">Per month</th><th></th></tr></thead>
     <tbody>${expRows || '<tr><td colspan="5" class="muted">No expenses yet.</td></tr>'}
     ${loans.map((d) => `<tr class="muted"><td>${esc(d.name)} <span class="pill">Loan</span></td><td class="num">${money(d.minPayment)}</td><td>${esc((FREQ_OPTIONS.find((f) => f[0] === (d.paymentFrequency || 'monthly')) || [])[1])}</td><td class="num">${money(toMonthly(d.minPayment, d.paymentFrequency || 'monthly'))}</td><td></td></tr>`).join('')}
     </tbody></table></div>
   </section>
   <section class="card">
-    <h3>What's left for the snowball</h3>
+    <h3>What's left for paying down debt</h3>
     <div class="kv"><span>Monthly take-home</span><strong>${money(b.income)}</strong></div>
     <div class="kv"><span>Monthly costs</span><strong>− ${money(b.expenses)}</strong></div>
     ${b.loans ? `<div class="kv"><span>Loans paid on schedule</span><strong>− ${money(b.loans)}</strong></div>` : ''}
     <div class="kv total"><span>Available for debt per month</span><strong>${money(b.available)}</strong></div>
     <div class="kv total"><span>Max debt budget per ${periodName}</span><strong class="good">${money(b.maxPerPeriod)}</strong></div>
-    <div class="kv"><span>Snowball minimums per ${periodName}</span><strong>${money(b.minimumsPerPeriod)}</strong></div>
+    <div class="kv"><span>Minimums per ${periodName} (debts in plan)</span><strong>${money(b.minimumsPerPeriod)}</strong></div>
     <div class="kv"><span>Your debt budget per ${periodName}</span><strong>${money(s.budgetAmount)}</strong></div>
     ${b.income <= 0 ? '<p class="alert warn">Enter your take-home pay to see what you can afford.</p>'
       : b.overBudget ? `<p class="alert danger">Your debt budget is ${money(b.debtBudgetMonthly - b.available)}/month more than you have available.</p>`
@@ -570,7 +585,7 @@ function renderSettings() {
       <div class="row gap"><button class="btn" type="submit">Update account</button><button class="btn ghost" type="button" data-action="logout">Sign out</button></div>
     </form>
   </section>
-  <p class="muted small center">Debt Snowball · Planning tool, not financial advice. Check figures against your statements.</p>`;
+  <p class="muted small center">Debt-Ball · Planning tool, not financial advice. Check figures against your statements.</p>`;
 }
 
 // ---------------- debt dialog ----------------
@@ -707,6 +722,7 @@ function sampleState() {
   const d = new Date();
   const plus = (days) => isoDate(new Date(d.getFullYear(), d.getMonth(), d.getDate() + days));
   s.settings.budgetAmount = 375;
+  s.settings.strategy = 'avalanche';
   s.income = { amount: 2100, frequency: 'biweekly' };
   s.expenses = [
     { id: uid(), name: 'Rent', amount: 1250, frequency: 'monthly' },
@@ -834,7 +850,7 @@ view.addEventListener('click', async (e) => {
       state.oneTime = { amount: 0, debtId: '', note: '' };
       return commit();
     case 'move': {
-      const list = orderDebts(snowballDebts(state.debts).filter((d) => num(d.balance) > 0.005), 'custom');
+      const list = orderDebts(planDebts(state.debts).filter((d) => num(d.balance) > 0.005), 'custom');
       const i = list.findIndex((d) => d.id === id);
       const j = i + Number(b.dataset.dir);
       if (i < 0 || j < 0 || j >= list.length) return;
@@ -872,7 +888,7 @@ view.addEventListener('click', async (e) => {
       const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = `debt-snowball-backup-${todayISO()}.json`;
+      a.download = `debt-ball-backup-${todayISO()}.json`;
       a.click();
       return setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     }
@@ -894,7 +910,7 @@ async function importFile(file) {
   if (!file) return;
   try {
     const data = JSON.parse(await file.text());
-    if (!data || typeof data !== 'object' || !Array.isArray(data.debts)) throw new Error('Not a Debt Snowball backup');
+    if (!data || typeof data !== 'object' || !Array.isArray(data.debts)) throw new Error('Not a Debt-Ball backup');
     if (!confirm(`Replace current data with this backup (${data.debts.length} debts)?`)) return;
     state = normalize(data);
     commit();
@@ -915,6 +931,6 @@ async function importFile(file) {
       showAuth(s.setupRequired);
     }
   } catch {
-    document.body.innerHTML = '<p class="boot-error">Can\'t reach the Debt Snowball server.</p>';
+    document.body.innerHTML = '<p class="boot-error">Can\'t reach the Debt-Ball server.</p>';
   }
 }());

@@ -1,6 +1,8 @@
 # Debt-Ball
 
-A self-hosted, single-user **debt snowball planner**. Enter your debts, income and monthly costs, and it tells you exactly what to pay each week (or paycheck, or month), which debt to target, and when you'll be debt-free.
+A self-hosted, single-user **debt avalanche planner**. Enter your debts, income and monthly costs, and it tells you exactly what to pay each week (or paycheck, or month), which debt to target, and when you'll be debt-free.
+
+The avalanche method sends every extra dollar to the debt with the highest interest rate, which costs the least total interest. Snowball (smallest balance first) and a custom order are still available in Settings for comparison.
 
 - **This Week:** one green "Pay now" amount per debt. Update balances from your card apps, pay, tap *Mark paid*.
 - **Payoff Plan:** debt-free date, total interest, payoff order, balance chart, month-by-month schedule, and a snowball / avalanche / custom comparison with a "what if I paid more" input.
@@ -15,12 +17,12 @@ No personal data ships with the app. Everything you enter is stored on your serv
 |---|---|
 | **Set-aside** | Each debt's monthly minimum spread over your budget period: `minimum × 12 ÷ periods per year` (weekly = 52). |
 | **Extra** | `budget − total set-aside`, sent to the target debt. If it's more than the target's balance, the rest cascades to the next debt. |
-| **Target** | Snowball: smallest balance first. Avalanche: highest current APR first. Custom: your order. |
+| **Target** | Avalanche (default): highest APR first; equal rates go to the smaller balance. The rate used is the one in effect now, so a promo debt moves up when its promo ends. A **deferred-interest** promo is ranked at its regular APR, because that's what it really costs if it isn't paid off in time. Snowball: smallest balance first. Custom: your order. |
 | **Pay now** | Extra + one-time extra (reimbursement, bonus) + the minimum for **non-autopay** debts due within the period. Never more than the balance. Autopay minimums are shown separately because they come out on their own. |
-| **Payoff plan** | Monthly simulation starting next month from today's balances. Each month: interest at APR ÷ 12 is added, annual fees post in their month, minimums are paid, the rest of the budget goes to the target. Promo APRs switch to the regular APR on their end date. Paid-off minimums roll into the snowball because the budget stays the same. |
-| **Warnings** | Budget below minimums, balances that stop going down, promos ending within 60 days (deferred-interest promos flagged), missing minimums or due days, and a debt budget higher than your Budget tab can afford. |
+| **Payoff plan** | Monthly simulation starting next month from today's balances. Each month: interest at APR ÷ 12 is added, annual fees post in their month, minimums are paid, the rest of the budget goes to the target. Promo APRs switch to the regular APR on their end date, and the target is re-checked every month. Deferred-interest promos build interest at the regular APR during the promo and it's all charged if any balance is left at the end date. Paid-off minimums roll into the next target because the budget stays the same. |
+| **Warnings** | Deferred interest the plan won't avoid, budget below minimums, balances that stop going down, promos ending within 60 days (deferred-interest promos flagged), missing minimums or due days, and a debt budget higher than your Budget tab can afford. |
 
-Debts marked **not in snowball** (a low-rate car loan, a mortgage) are paid on their own schedule. Their payments count as a fixed cost in the Budget tab.
+Debts marked **not in payoff plan** (a low-rate car loan, a mortgage) are paid on their own schedule. Their payments count as a fixed cost in the Budget tab.
 
 This is a planning tool, not financial advice. Check figures against your statements.
 
@@ -77,7 +79,7 @@ Settings → **Export backup** downloads a JSON file. **Import backup** restores
 
 ```
 server.js            HTTP server, auth, JSON storage (no dependencies)
-public/engine.js     Payoff math: plan, simulation, budget, alerts (shared by browser and tests)
+public/engine.js     Payoff math: avalanche ordering, plan, simulation, budget, alerts (shared by browser and tests)
 public/app.js        UI
 public/styles.css    Styles (light and dark)
 test/                node:test tests for the engine

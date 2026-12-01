@@ -1,4 +1,4 @@
-// Debt Snowball: single-user, self-hosted server. Zero dependencies (Node 20+).
+// Debt-Ball: single-user, self-hosted server. Zero dependencies (Node 20+).
 import http from 'node:http';
 import fs from 'node:fs/promises';
 import { existsSync, mkdirSync } from 'node:fs';
@@ -325,7 +325,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`Debt Snowball running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
+  console.log(`Debt-Ball running on http://${HOST === '0.0.0.0' ? 'localhost' : HOST}:${PORT}`);
   console.log(`Data directory: ${DATA_DIR}`);
 });
 

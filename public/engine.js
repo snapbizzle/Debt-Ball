@@ -3,8 +3,8 @@
 export const PERIODS = { weekly: 52, biweekly: 26, semimonthly: 24, monthly: 12, quarterly: 4, annually: 1 };
 
 export const STRATEGIES = {
-  snowball: 'Snowball (smallest balance first)',
   avalanche: 'Avalanche (highest APR first)',
+  snowball: 'Snowball (smallest balance first)',
   custom: 'Custom order',
 };
 
@@ -51,8 +51,8 @@ export function activeDebts(debts) {
   return (debts || []).filter((d) => num(d.balance) > EPS);
 }
 
-/** Debts that take part in the snowball (others, like a low-rate car loan, are just paid on schedule). */
-export function snowballDebts(debts) {
+/** Debts in the payoff plan (others, like a low-rate car loan, are just paid on schedule). `inSnowball` is the stored field name. */
+export function planDebts(debts) {
   return (debts || []).filter((d) => d.inSnowball !== false);
 }
 
@@ -65,14 +65,29 @@ export function convertPeriod(amount, fromFreq, toFreq) {
   return (num(amount) * (PERIODS[fromFreq] ?? 12)) / (PERIODS[toFreq] ?? 12);
 }
 
+export function promoActive(debt, iso) {
+  return debt.promoApr !== '' && debt.promoApr != null && Number.isFinite(num(debt.promoApr, NaN)) && !!debt.promoEnd && iso < debt.promoEnd;
+}
+
+/**
+ * APR used to rank debts for the avalanche. A deferred-interest promo is ranked at its regular
+ * APR: if it isn't paid off by the end date, interest is charged back at that rate, so its true
+ * cost is the regular rate, not the promo rate.
+ */
+export function rankingApr(debt, iso) {
+  if (debt.deferredInterest && promoActive(debt, iso)) return num(debt.apr);
+  return effectiveApr(debt, iso);
+}
+
 /** Order debts for receiving extra payments. Ties break by the other key so results are stable. */
-export function orderDebts(debts, strategy = 'snowball', iso = isoDate(new Date()), balKey = 'balance') {
+export function orderDebts(debts, strategy = 'avalanche', iso = isoDate(new Date()), balKey = 'balance') {
   const list = [...debts];
   const bal = (d) => num(d[balKey]);
   const idx = new Map(debts.map((d, i) => [d, i]));
   const byIdx = (a, b) => idx.get(a) - idx.get(b);
   if (strategy === 'avalanche') {
-    list.sort((a, b) => effectiveApr(b, iso) - effectiveApr(a, iso) || bal(a) - bal(b) || byIdx(a, b));
+    // Highest rate first; equal rates go to the smaller balance (frees a minimum sooner).
+    list.sort((a, b) => rankingApr(b, iso) - rankingApr(a, iso) || bal(a) - bal(b) || byIdx(a, b));
   } else if (strategy === 'custom') {
     const ord = (d) => (Number.isFinite(num(d.order, NaN)) ? num(d.order) : Infinity);
     list.sort((a, b) => ord(a) - ord(b) || bal(a) - bal(b) || byIdx(a, b));
@@ -86,9 +101,11 @@ export function orderDebts(debts, strategy = 'snowball', iso = isoDate(new Date(
  * Month-by-month payoff simulation.
  * Each month: interest accrues on the balance, minimums are paid, then everything left in the
  * monthly budget goes to the debts in strategy order (cascading when a debt is paid off).
- * Because the budget stays fixed, minimums freed by paid-off debts roll into the snowball.
+ * Because the budget stays fixed, minimums freed by paid-off debts roll into the next target.
+ * Deferred-interest promos: interest builds at the regular APR during the promo and is charged in
+ * full if any balance is left when the promo ends.
  */
-export function simulate(debts, { strategy = 'snowball', monthlyBudget = 0, startDate, maxMonths = 600 } = {}) {
+export function simulate(debts, { strategy = 'avalanche', monthlyBudget = 0, startDate, maxMonths = 600 } = {}) {
   const ds = activeDebts(debts).map((d) => ({ ...d, bal: round2(num(d.balance)) }));
   const start = parseISO(startDate) || new Date();
   let y = start.getFullYear();
@@ -113,7 +130,18 @@ export function simulate(debts, { strategy = 'snowball', monthlyBudget = 0, star
     for (const d of ds) {
       if (d.bal <= EPS) continue;
       const fee = num(d.annualFee) > 0 && Math.trunc(num(d.annualFeeMonth)) === m + 1 ? round2(num(d.annualFee)) : 0;
-      const interest = round2((d.bal * effectiveApr(d, iso)) / 100 / 12);
+      let interest = round2((d.bal * effectiveApr(d, iso)) / 100 / 12);
+      if (d.deferredInterest && d.promoEnd) {
+        if (promoActive(d, iso)) {
+          // Interest builds up quietly at the regular APR while the promo runs.
+          d.deferredAccrued = round2((d.deferredAccrued || 0) + (d.bal * num(d.apr)) / 100 / 12);
+        } else if (!d.deferredSettled) {
+          // Promo has ended with a balance left: the deferred interest is charged.
+          interest = round2(interest + (d.deferredAccrued || 0));
+          d.deferredCharged = d.deferredAccrued || 0;
+          d.deferredSettled = true;
+        }
+      }
       d.bal = round2(d.bal + interest + fee);
       row.debts[d.id] = { interest, fee, payment: 0, balance: d.bal };
       row.interest += interest;
@@ -167,7 +195,9 @@ export function simulate(debts, { strategy = 'snowball', monthlyBudget = 0, star
   }
 
   const done = !ds.some((d) => d.bal > EPS);
+  const deferredCharges = Object.fromEntries(ds.filter((d) => d.deferredCharged > 0).map((d) => [d.id, round2(d.deferredCharged)]));
   return {
+    deferredCharges,
     strategy,
     monthlyBudget: round2(budget),
     minTotal,
@@ -203,7 +233,7 @@ export function nextDueDate(dueDay, today = new Date()) {
  * Pay now = extra + the minimum for non-autopay debts due within this period, capped at balance.
  */
 export function periodPlan(debts, {
-  strategy = 'snowball', budgetAmount = 0, budgetPeriod = 'weekly', today = new Date(),
+  strategy = 'avalanche', budgetAmount = 0, budgetPeriod = 'weekly', today = new Date(),
   oneTimeAmount = 0, oneTimeDebtId = '',
 } = {}) {
   const ppy = PERIODS[budgetPeriod] ?? 52;
@@ -284,13 +314,13 @@ export function periodPlan(debts, {
   };
 }
 
-/** Monthly income, expenses, fixed loan payments, and what is left for the snowball. */
+/** Monthly income, expenses, fixed loan payments, and what is left for the payoff plan. */
 export function budgetSummary(state) {
   const debts = state?.debts || [];
   const income = toMonthly(state?.income?.amount, state?.income?.frequency || 'biweekly');
   const expenses = (state?.expenses || []).reduce((s, e) => s + toMonthly(e.amount, e.frequency || 'monthly'), 0);
   const loans = activeDebts(fixedLoans(debts)).reduce((s, d) => s + toMonthly(d.minPayment, d.paymentFrequency || 'monthly'), 0);
-  const minimums = activeDebts(snowballDebts(debts)).reduce((s, d) => s + num(d.minPayment), 0);
+  const minimums = activeDebts(planDebts(debts)).reduce((s, d) => s + num(d.minPayment), 0);
   const period = state?.settings?.budgetPeriod || 'weekly';
   const debtBudgetMonthly = toMonthly(state?.settings?.budgetAmount, period);
   const available = income - expenses - loans;
@@ -330,7 +360,7 @@ export function alerts(state, today = new Date()) {
     if (!(num(d.dueDay) >= 1)) out.push({ level: 'warn', text: `${name}: no due day entered.` });
   }
   const s = state?.settings || {};
-  const plan = periodPlan(snowballDebts(debts), { ...s, today });
+  const plan = periodPlan(planDebts(debts), { ...s, today });
   if (debts.length && !(num(s.budgetAmount) > 0)) out.push({ level: 'warn', text: 'Set your debt budget in Settings to get a plan.' });
   else if (plan.shortfall) out.push({ level: 'danger', text: `Your budget is ${plan.shortfallAmount.toFixed(2)} short of the minimum payments this period.` });
   const b = budgetSummary(state);

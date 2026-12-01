@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  simulate, orderDebts, effectiveApr, periodPlan, nextDueDate, toMonthly, budgetSummary, isoDate, snowballDebts, alerts,
+  round2, simulate, orderDebts, effectiveApr, periodPlan, nextDueDate, toMonthly, budgetSummary, isoDate, planDebts, alerts, rankingApr,
 } from '../public/engine.js';
 
 const debts = [
@@ -128,7 +128,7 @@ test('fixed loans are excluded from the snowball and counted in the budget', () 
   assert.equal(b.loans, 650);
   assert.equal(b.available, 4333.33 - 1000 - 650 + 0.0); // 2683.33
   assert.equal(b.minimums, 275); // car loan not included
-  assert.equal(snowballDebts(state.debts).length, 3);
+  assert.equal(planDebts(state.debts).length, 3);
 });
 
 test('annual fee is added in its month', () => {
@@ -147,4 +147,72 @@ test('alerts flag promos ending soon, missing minimums and budget shortfall', ()
   assert.match(text, /promo rate ends 2027-01-20 \(19 days\)/);
   assert.match(text, /Deferred interest/);
   assert.match(text, /no minimum payment/);
+});
+
+// ---------- avalanche ----------
+
+test('avalanche is the default: extra goes to the highest APR', () => {
+  const p = periodPlan(debts, { budgetAmount: 200, budgetPeriod: 'weekly', today: new Date(2027, 0, 1) });
+  assert.equal(p.target.id, 'b'); // 28% beats 20% and 9%
+  assert.equal(p.rows.find((r) => r.id === 'b').extra, 136.54);
+  assert.equal(p.rows.find((r) => r.id === 'a').extra, 0);
+  const r = simulate(debts, { monthlyBudget: 600, startDate: '2027-01-01' });
+  assert.equal(r.strategy, 'avalanche');
+  assert.ok(r.payoff.b.index <= r.payoff.a.index);
+});
+
+test('avalanche ties on APR go to the smaller balance', () => {
+  const o = orderDebts([{ id: 'big', balance: 900, apr: 20 }, { id: 'small', balance: 100, apr: 20 }], 'avalanche', '2027-01-01');
+  assert.deepEqual(o.map((d) => d.id), ['small', 'big']);
+});
+
+test('promo debt moves up the avalanche when its promo ends', () => {
+  const ds = [
+    { id: 'bt', balance: 3000, apr: 27, promoApr: 2.99, promoEnd: '2027-03-15', minPayment: 60 },
+    { id: 'card', balance: 3000, apr: 22, minPayment: 60 },
+  ];
+  assert.deepEqual(orderDebts(ds, 'avalanche', '2027-03-01').map((d) => d.id), ['card', 'bt']);
+  assert.deepEqual(orderDebts(ds, 'avalanche', '2027-04-01').map((d) => d.id), ['bt', 'card']);
+  const r = simulate(ds, { monthlyBudget: 400, startDate: '2027-01-01' });
+  // Jan-Mar extra goes to the 22% card, from April to the now-27% balance transfer.
+  assert.ok(r.months[0].debts.card.payment > 60 && r.months[0].debts.bt.payment === 60);
+  assert.ok(r.months[3].debts.bt.payment > 60);
+});
+
+test('deferred-interest promo ranks at its regular APR', () => {
+  const store = { id: 's', balance: 400, apr: 29.99, promoApr: 0, promoEnd: '2027-06-01', deferredInterest: true };
+  const zeroBT = { id: 'z', balance: 400, apr: 29.99, promoApr: 0, promoEnd: '2027-06-01' };
+  assert.equal(rankingApr(store, '2027-01-01'), 29.99);
+  assert.equal(rankingApr(zeroBT, '2027-01-01'), 0);
+  const o = orderDebts([zeroBT, { id: 'c', balance: 5000, apr: 21 }, store], 'avalanche', '2027-01-01');
+  assert.deepEqual(o.map((d) => d.id), ['s', 'c', 'z']);
+});
+
+test('deferred interest is charged when the promo ends unpaid, forgiven when paid', () => {
+  const store = { id: 's', balance: 1200, apr: 24, promoApr: 0, promoEnd: '2027-04-01', deferredInterest: true, minPayment: 100 };
+  // $100/month cannot clear $1,200 by April: Jan-Mar back interest = 24.00 + 22.00 + 20.00 = 66.00
+  const unpaid = simulate([store], { monthlyBudget: 100, startDate: '2027-01-01' });
+  assert.equal(unpaid.months[0].interest, 0);
+  assert.equal(unpaid.deferredCharges.s, 66);
+  assert.equal(unpaid.months[3].interest, round2(66 + 900 * 0.02));
+  // $500/month pays it off in March: no back interest.
+  const paid = simulate([store], { monthlyBudget: 500, startDate: '2027-01-01' });
+  assert.equal(paid.totalInterest, 0);
+  assert.deepEqual(paid.deferredCharges, {});
+});
+
+test('avalanche pays no more interest than any fixed payoff order', () => {
+  const ds = [
+    { id: 'a', balance: 2500, apr: 15, minPayment: 50 },
+    { id: 'b', balance: 6000, apr: 26, minPayment: 150 },
+    { id: 'c', balance: 900, apr: 9, minPayment: 30 },
+    { id: 'd', balance: 4000, apr: 21, minPayment: 100 },
+  ];
+  const perms = (xs) => (xs.length <= 1 ? [xs] : xs.flatMap((x, i) => perms([...xs.slice(0, i), ...xs.slice(i + 1)]).map((p) => [x, ...p])));
+  const av = simulate(ds, { strategy: 'avalanche', monthlyBudget: 700, startDate: '2027-01-01' });
+  for (const order of perms(ds.map((d) => d.id))) {
+    const custom = ds.map((d) => ({ ...d, order: order.indexOf(d.id) }));
+    const r = simulate(custom, { strategy: 'custom', monthlyBudget: 700, startDate: '2027-01-01' });
+    assert.ok(av.totalInterest <= r.totalInterest + 0.01, `order ${order.join('')} beat avalanche`);
+  }
 });

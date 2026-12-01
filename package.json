@@ -1,7 +1,7 @@
 {
   "name": "debt-ball",
   "version": "0.1.0",
-  "description": "Self-hosted, single-user debt snowball / avalanche planner.",
+  "description": "Self-hosted, single-user debt avalanche payoff planner (snowball and custom order also supported).",
   "type": "module",
   "main": "server.js",
   "scripts": {
