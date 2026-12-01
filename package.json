@@ -1,0 +1,16 @@
+{
+  "name": "debt-ball",
+  "version": "0.1.0",
+  "description": "Self-hosted, single-user debt snowball / avalanche planner.",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test test/*.test.js",
+    "reset-password": "node scripts/reset-password.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "license": "MIT"
+}

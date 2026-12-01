@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f766e">
+  <meta name="color-scheme" content="light dark">
+  <title>Debt Snowball</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="styles.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <!-- Sign in / first-run setup -->
+  <section id="auth" class="auth" hidden>
+    <div class="auth-card">
+      <h1><img src="icon.svg" alt="" class="logo"> Debt Snowball</h1>
+      <form id="loginForm" hidden>
+        <p class="muted">Sign in to your planner.</p>
+        <label>Username <input name="username" autocomplete="username" required></label>
+        <label>Password <input name="password" type="password" autocomplete="current-password" required></label>
+        <button class="btn primary" type="submit">Sign in</button>
+        <p class="form-error" role="alert"></p>
+      </form>
+      <form id="setupForm" hidden>
+        <p>Create the account for this planner. Only one account can exist.</p>
+        <label>Username <input name="username" autocomplete="username" required minlength="3"></label>
+        <label>Password <input name="password" type="password" autocomplete="new-password" required minlength="8"></label>
+        <label>Confirm password <input name="confirm" type="password" autocomplete="new-password" required minlength="8"></label>
+        <label>Setup code <input name="code" autocomplete="off" required>
+          <small class="muted">Printed in the server log on first start (e.g. <code>docker compose logs</code>).</small></label>
+        <button class="btn primary" type="submit">Create account</button>
+        <p class="form-error" role="alert"></p>
+      </form>
+    </div>
+  </section>
+
+  <!-- App -->
+  <div id="app" hidden>
+    <header class="topbar">
+      <div class="brand"><img src="icon.svg" alt="" class="logo"> Debt Snowball</div>
+      <span id="saveStatus" class="save-status" aria-live="polite"></span>
+    </header>
+    <nav class="tabs" id="tabs" aria-label="Sections">
+      <button data-tab="week" class="active"><span class="tab-label" id="weekTabLabel">This Week</span></button>
+      <button data-tab="debts"><span class="tab-label">Debts</span></button>
+      <button data-tab="plan"><span class="tab-label">Payoff Plan</span></button>
+      <button data-tab="budget"><span class="tab-label">Budget</span></button>
+      <button data-tab="settings"><span class="tab-label">Settings</span></button>
+    </nav>
+    <main id="view" tabindex="-1"></main>
+  </div>
+
+  <!-- Add / edit debt -->
+  <dialog id="debtDialog" class="dialog">
+    <form id="debtForm" method="dialog">
+      <h2 id="debtDialogTitle">Add debt</h2>
+      <input type="hidden" name="id">
+      <label>Name <input name="name" required placeholder="e.g. Visa ending 1234"></label>
+      <div class="grid2">
+        <label>Current balance <input name="balance" inputmode="decimal" required placeholder="0.00"></label>
+        <label>APR % <input name="apr" inputmode="decimal" placeholder="e.g. 24.99"></label>
+        <label>Minimum payment (monthly) <input name="minPayment" inputmode="decimal" placeholder="0.00"></label>
+        <label>Due day of month <input name="dueDay" inputmode="numeric" placeholder="1-31"></label>
+      </div>
+      <label class="check"><input type="checkbox" name="autopay"> Autopay pays the minimum</label>
+      <label class="check"><input type="checkbox" name="inSnowball" checked> Include in snowball
+        <small class="muted">Turn off for low-rate loans you just pay on schedule (car, mortgage). They count as a fixed cost in the Budget.</small></label>
+      <div class="fixed-only grid2">
+        <label>Payment frequency
+          <select name="paymentFrequency">
+            <option value="monthly">Monthly</option>
+            <option value="biweekly">Every 2 weeks</option>
+            <option value="semimonthly">Twice a month</option>
+            <option value="weekly">Weekly</option>
+          </select>
+        </label>
+      </div>
+      <details class="more">
+        <summary>Promo rate, annual fee, notes</summary>
+        <div class="grid2">
+          <label>Promo APR % <input name="promoApr" inputmode="decimal" placeholder="e.g. 0 or 2.99"></label>
+          <label>Promo ends <input name="promoEnd" type="date"></label>
+        </div>
+        <label class="check"><input type="checkbox" name="deferredInterest"> Deferred interest (store-card style: back interest if not paid by the end date)</label>
+        <div class="grid2">
+          <label>Annual fee <input name="annualFee" inputmode="decimal" placeholder="0.00"></label>
+          <label>Fee month
+            <select name="annualFeeMonth">
+              <option value="">None</option>
+              <option value="1">January</option><option value="2">February</option><option value="3">March</option>
+              <option value="4">April</option><option value="5">May</option><option value="6">June</option>
+              <option value="7">July</option><option value="8">August</option><option value="9">September</option>
+              <option value="10">October</option><option value="11">November</option><option value="12">December</option>
+            </select>
+          </label>
+        </div>
+        <label>Notes <textarea name="notes" rows="2" placeholder="Anything to remember"></textarea></label>
+      </details>
+      <p class="form-error" role="alert"></p>
+      <div class="dialog-actions">
+        <button type="button" class="btn danger ghost" id="deleteDebtBtn">Delete</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn ghost" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Record a payment -->
+  <dialog id="payDialog" class="dialog">
+    <form id="payForm" method="dialog">
+      <h2>Record payment</h2>
+      <input type="hidden" name="debtId">
+      <p id="payDebtName" class="muted"></p>
+      <div class="grid2">
+        <label>Amount <input name="amount" inputmode="decimal" required></label>
+        <label>Date <input name="date" type="date" required></label>
+      </div>
+      <label>Note <input name="note" placeholder="Optional"></label>
+      <p class="muted small">The amount is subtracted from the balance. If you later type the balance from your card's app, that replaces it.</p>
+      <p class="form-error" role="alert"></p>
+      <div class="dialog-actions">
+        <span class="spacer"></span>
+        <button type="button" class="btn ghost" data-close>Cancel</button>
+        <button type="submit" class="btn primary">Record</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>
